@@ -95,6 +95,7 @@ class RegionListFragment : Fragment() {
                         }
                     }
                 }
+                else -> (requireActivity() as MainActivity).swipeLayout.isRefreshing = false
             }
         })
     }

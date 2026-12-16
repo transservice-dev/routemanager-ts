@@ -62,7 +62,7 @@ data class PointItem(
         pointActionsCancelArray.add(PointActions.SET_REASON)
     }
 
-    // constructor for polygon point
+    @Ignore
     constructor (
         docUID: String,
         lineUID: String,

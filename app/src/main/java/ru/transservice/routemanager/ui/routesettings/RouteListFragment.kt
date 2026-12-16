@@ -96,6 +96,7 @@ class RouteListFragment : Fragment() {
                         }
                     }
                 }
+                else -> (requireActivity() as MainActivity).swipeLayout.isRefreshing = true
             }
         })
     }

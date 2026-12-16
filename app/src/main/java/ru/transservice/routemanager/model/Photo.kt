@@ -172,14 +172,17 @@ class PhotoProcessing(val ctx: Context, val photo:Photo) {
         val geocoder = Geocoder(ctx, Locale("ru"))
         try {
             val addresses = geocoder.getFromLocation(photo.lat, photo.lon, 1)
-            photo.address = addresses[0].getAddressLine(0)
+            if (!addresses.isNullOrEmpty()) {
+                photo.address = addresses[0].getAddressLine(0)
+            }
         } catch (e: Exception) {
             Log.e(TAG,"setAddress(): raise $e")
         }
     }
 
     private fun applyStamp() {
-        val stamp = Bitmap.createBitmap(bitmap.width, bitmap.height, bitmap.config)
+        val config = bitmap.config ?: Bitmap.Config.ARGB_8888
+        val stamp = Bitmap.createBitmap(bitmap.width, bitmap.height, config)
 
         // Вывод в холст
         val canvas = Canvas(stamp)

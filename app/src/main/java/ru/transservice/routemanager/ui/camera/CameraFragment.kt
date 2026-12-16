@@ -175,42 +175,31 @@ class CameraFragment : Fragment() {
 
         // Pinch to zoom
         val scaleGestureListener = object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            override fun onScale(detector: ScaleGestureDetector?): Boolean {
-                // Get the camera's current zoom ratio
-                val currentZoomRatio = camera!!.cameraInfo.zoomState.value?.zoomRatio ?: 0F
-
-                // Get the pinch gesture's scaling factor
-                val delta = detector!!.scaleFactor
-
-                // Update the camera's zoom ratio. This is an asynchronous operation that returns
-                // a ListenableFuture, allowing you to listen to when the operation completes.
-                camera!!.cameraControl.setZoomRatio(currentZoomRatio * delta)
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val currentZoomRatio = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1F
+                val delta = detector.scaleFactor
+                camera?.cameraControl?.setZoomRatio(currentZoomRatio * delta)
                 return true
             }
         }
 
-        val scaleGestureDetector = ScaleGestureDetector(context, scaleGestureListener)
+        val scaleGestureDetector = ScaleGestureDetector(requireContext(), scaleGestureListener)
 
-        // Tap to focus
         fragmentCameraBinding.viewFinder.setOnTouchListener(View.OnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     return@OnTouchListener true
                 }
                 MotionEvent.ACTION_UP -> {
-                    //val factory = viewFinder.meteringPointFactory
                     val point = fragmentCameraBinding.viewFinder.meteringPointFactory.createPoint(event.x, event.y)
-
-                    // Create a MeteringAction from the MeteringPoint, you can configure it to specify the metering mode
                     val action = FocusMeteringAction.Builder(point).build()
                     //TODO check for null
                     camera!!.cameraControl.startFocusAndMetering(action)
-                    //ivFocus.setImageDrawable(resources.getDrawable(R.drawable.ic_focus_stop, requireActivity().theme))
                     animateFocus(event.x,event.y)
                     return@OnTouchListener true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    scaleGestureDetector.onTouchEvent(event) // Attach the pinch gesture listener to the viewfinder
+                    scaleGestureDetector.onTouchEvent(event)
                     return@OnTouchListener true
                 }
                 else -> return@OnTouchListener false
@@ -451,20 +440,14 @@ class CameraFragment : Fragment() {
                 .setDuration(300)
                 .alpha(0f)
                 .setListener(object: Animator.AnimatorListener {
-                    override fun onAnimationEnd(animator: Animator?) {
+                    override fun onAnimationEnd(animator: Animator) {
                         focus.visibility = View.INVISIBLE
                         focus.setImageDrawable(focusStart)
                     }
 
-                    override fun onAnimationStart(animation: Animator?) {
-                        focus.setImageDrawable(focusStop)
-                    }
-
-                    override fun onAnimationCancel(animation: Animator?) {
-                    }
-
-                    override fun onAnimationRepeat(animation: Animator?) {
-                    }
+                    override fun onAnimationStart(animation: Animator) { focus.setImageDrawable(focusStop) }
+                    override fun onAnimationCancel(animation: Animator) {}
+                    override fun onAnimationRepeat(animation: Animator) {}
                 })
         }
 

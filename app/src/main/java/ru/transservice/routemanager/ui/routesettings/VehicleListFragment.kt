@@ -96,6 +96,7 @@ class VehicleListFragment : Fragment() {
                         }
                     }
                 }
+                else-> (requireActivity() as MainActivity).swipeLayout.isRefreshing = true
             }
         })
     }
