@@ -1,7 +1,6 @@
 package ru.transservice.routemanager.ui.startscreen
 
 import android.app.AlertDialog
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.LayoutInflater
@@ -10,21 +9,27 @@ import android.view.ViewGroup
 import android.view.Window
 import android.widget.ProgressBar
 import android.widget.TextView
-import android.widget.Toast
-import androidx.annotation.RequiresApi
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.isVisible
 import androidx.fragment.app.setFragmentResultListener
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.Observer
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.asLiveData
+import androidx.lifecycle.viewModelScope
 import androidx.work.*
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import ru.transservice.routemanager.*
+import ru.transservice.routemanager.Config
 import ru.transservice.routemanager.R
 import ru.transservice.routemanager.animation.AnimateView
 import ru.transservice.routemanager.data.local.entities.PhotoOrder
 import ru.transservice.routemanager.data.local.entities.SearchType
+import ru.transservice.routemanager.data.local.entities.TaskWithData
 import ru.transservice.routemanager.databinding.FragmentStartScreenBinding
 import ru.transservice.routemanager.extensions.WorkInfoKeys
 import ru.transservice.routemanager.extensions.shortFormat
@@ -34,44 +39,33 @@ import ru.transservice.routemanager.service.ErrorAlert
 import ru.transservice.routemanager.service.LoadResult
 import ru.transservice.routemanager.service.errorDescription
 import ru.transservice.routemanager.ui.defects.DefectsFragment
+import ru.transservice.routemanager.utils.Probe
+import ru.transservice.routemanager.utils.toastLong
+import ru.transservice.routemanager.utils.toastShort
+import ru.transservice.routemanager.workmanager.UploadFilesWorker
+import ru.transservice.routemanager.workmanager.UploadResultWorker
+import java.util.UUID
 
 class StartScreenFragment : BaseFragment() {
 
     private var _binding: FragmentStartScreenBinding? = null
     private val binding get() = _binding!!
-    private val viewModel: StartScreenViewModel by viewModels()
+    private val vm: StartScreenViewModel by viewModels()
     private var isBtnCloseHidden = true
     private var backPressedTime:Long = 0
     private var progressDialog: AlertDialog? = null
-
-    override fun handleExit() {
-        val backToast = Toast.makeText(AppClass.instance, "Нажмите еще раз для выхода из приложения.", Toast.LENGTH_LONG)
-        if (backPressedTime + 2000 > System.currentTimeMillis()) {
-            backToast.cancel()
-            root.moveTaskToBack(true)
-            root.finish()
-        } else {
-            backToast.show()
-        }
-        backPressedTime = System.currentTimeMillis()
-    }
-
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requireActivity().installSplashScreen().apply {
             setKeepOnScreenCondition {
-                viewModel.isLoading.value
+                vm.isLoading.value
             }
         }
     }
 
-    override fun onCreateView(
-        inflater: LayoutInflater, container: ViewGroup?,
-        savedInstanceState: Bundle?
-    ): View {
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?,savedInstanceState: Bundle?): View {
         _binding = FragmentStartScreenBinding.inflate(inflater,container,false)
-        binding.testLayout.visibility = View.INVISIBLE
         return binding.root
     }
 
@@ -80,35 +74,43 @@ class StartScreenFragment : BaseFragment() {
         _binding = null
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
-        initViews()
-        initActionButtons()
-        viewModel.getTaskParams().observe(viewLifecycleOwner, { state ->
-            updateRouteInfo(true)
-        })
+        updateRouteInfo()
+        binding.closeLayout.visibility = View.GONE
+        binding.tvVersion.text = "Версия ${BuildConfig.VERSION_NAME}"
+        binding.photoLayout.setOnClickListener { gotoPhotoAlbum() }
+        binding.vehicleLayout.setOnClickListener { gotoRouteSettings() }
+        binding.routeGroup.setOnClickListener { gotoTaskList() }
+        binding.btnLoad.setOnClickListener { syncTask() }
+        binding.imageOpenCloseRoute.setOnClickListener { showHideButtonClose() }
+        binding.btnFinishRoute.setOnClickListener { finishRoute() }
+        binding.msProbe.setOnClickListener { probe() }
+        binding.msProbe.visibility = if (Config.isDebug) View.VISIBLE else View.GONE
 
-        viewModel.getUploadingIsNotFinished().observe(viewLifecycleOwner) { result ->
+        vm.getTaskParams().observe(viewLifecycleOwner, { _ -> updateRouteInfo() })
+
+        vm.getUploadingIsNotFinished().observe(viewLifecycleOwner) { result ->
             if (result) {
                 showAndObserveUploadProgress()
             }
         }
-
         setDefectsInputListener()
     }
 
-    private fun initViews(){
-        updateRouteInfo(false)
-        with(binding){
-            closeLayout.visibility = View.GONE
-            tvVersion.text = "Версия ${viewModel.version}"
+    override fun handleExit() {
+        if (backPressedTime + 2000 > System.currentTimeMillis()) {
+            root.moveTaskToBack(true)
+            root.finish()
+        } else {
+            context?.toastLong("Нажмите еще раз для выхода из приложения.")
         }
-     }
+        backPressedTime = System.currentTimeMillis()
+    }
 
-    private fun updateRouteInfo(animate: Boolean){
-        viewModel.getTaskParams().value?.let { state ->
+    private fun updateRouteInfo(){
+        vm.getTaskParams().value?.let { state ->
             with(binding) {
                 routeGroup.visibility = if (state.isLoaded) View.VISIBLE else View.GONE
                 if (state.isLoaded) {
@@ -121,32 +123,9 @@ class StartScreenFragment : BaseFragment() {
 
                 dateOfRoute.text = state.task.routeDate.shortFormat()
                 vehicleNumber.text = if (state.task.search_type == SearchType.BY_VEHICLE) state.task.vehicle?.number ?: "" else state.task.route?.name ?: ""
-
             }
         }
-        //TODO Animation
-        /*val routeIsLoaded = taskState?.task?.docUid != ""
-        if (routeIsLoaded) {
-            /*if (animate){
-                val animation = AnimateView(binding.routeGroup, requireContext(), animate)
-                animation.showHeight()
-            }else{
-               binding.routeGroup.visibility = View.VISIBLE
-            }*/
-            binding.routeGroup.visibility = View.VISIBLE
-            binding.btnLoad.setImageResource(R.drawable.ic_replay_24)
-        }else{
-            /*if (animate) {
-                val animation = AnimateView(binding.routeGroup, requireContext(), animate)
-                animation.hideHeight()
-            }else{
-                binding.routeGroup.visibility = View.GONE
-            }*/
-            binding.routeGroup.visibility = View.GONE
-            binding.btnLoad.setImageResource(R.drawable.ic_add_24)
-        }*/
     }
-
     private fun showHideButtonClose(){
         with(binding.closeLayout){
             val animateView = this.context?.let {
@@ -175,61 +154,32 @@ class StartScreenFragment : BaseFragment() {
         isBtnCloseHidden = !isBtnCloseHidden
     }
 
-
-    @RequiresApi(Build.VERSION_CODES.O)
-    private fun initActionButtons(){
-        binding.photoLayout.setOnClickListener {
-            navController.navigate(MainNavigationDirections.actionGlobalPhotoListFragment(null,PhotoOrder.DONT_SET))
-        }
-
-        binding.vehicleLayout.setOnClickListener {
-            navController.navigate(StartScreenFragmentDirections.actionStartScreenFragmentToRouteSettingsFragment())
-        }
-
-        binding.routeGroup.setOnClickListener {
-            navController.navigate(StartScreenFragmentDirections.actionStartScreenFragmentToTaskListFragment())
-        }
-
-        binding.btnLoad.setOnClickListener{
-            syncTask()
-        }
-
-        binding.imageOpenCloseRoute.setOnClickListener {
-            showHideButtonClose()
-        }
-
-        binding.btnFinishRoute.setOnClickListener {
-           handleFinishRoute()
-        }
-
-        binding.testLayout.setOnClickListener {
-            test();
-        }
-
-
+    private fun gotoPhotoAlbum() {
+        navController.navigate(MainNavigationDirections.actionGlobalPhotoListFragment(null,PhotoOrder.DONT_SET))
     }
 
-    private fun test() {
-        Log.d("HERE","test");
-        GlobalScope.launch {
-            RootRepository.tasksUpload();
-        }
+    private fun gotoRouteSettings() {
+        navController.navigate(StartScreenFragmentDirections.actionStartScreenFragmentToRouteSettingsFragment())
+    }
+
+    private fun gotoTaskList() {
+        navController.navigate(StartScreenFragmentDirections.actionStartScreenFragmentToTaskListFragment())
+    }
+
+    private fun probe() {
+        Probe.run(context)
     }
 
     private fun syncTask() {
-        viewModel.syncTaskData().observe(viewLifecycleOwner, {
+        vm.syncTaskData().observe(viewLifecycleOwner, {
             when (it) {
                 is LoadResult.Loading -> {
                     (requireActivity() as MainActivity).swipeLayout.isRefreshing = true
                 }
                 is LoadResult.Success -> {
                     (requireActivity() as MainActivity).swipeLayout.isRefreshing = false
-                    Toast.makeText(context, "Добавлено новых строк: ${it.data} ", Toast.LENGTH_LONG)
-                        .show()
-                    //Snackbar.make(binding.root,"Добавлено новых строк: ${it.data} ",Snackbar.LENGTH_LONG).show()
-                    /*viewModel.getTaskParams().value?.let { task->
-                            binding.atAllCount.text = task.taskCountPoint.toString()
-                        }*/
+
+                    context?.toastLong("Добавлено новых строк: ${it.data}")
                 }
                 is LoadResult.Error -> {
                     (requireActivity() as MainActivity).swipeLayout.isRefreshing = false
@@ -239,15 +189,13 @@ class StartScreenFragment : BaseFragment() {
                             requireContext()
                         )
                     }
-                    Toast.makeText(context, "Ошибка загрузки ${it.errorMessage}", Toast.LENGTH_LONG)
-                        .show()
-                    //Snackbar.make(binding.root,"Ошибка загрузки ${it.errorMessage}",Snackbar.LENGTH_LONG).show()
+                    context?.toastLong("Ошибка загрузки ${it.errorMessage}")
                 }
             }
         })
     }
 
-    private fun handleFinishRoute() {
+    private fun finishRoute() {
         val alertBuilder = AlertDialog.Builder(context).apply {
             setTitle("Подтвердите действие")
             setMessage("Вы уверены, что хотите завершить маршрут?")
@@ -256,7 +204,7 @@ class StartScreenFragment : BaseFragment() {
             }
             setNegativeButton("Нет, отменить") { _,_ ->
                 showHideButtonClose()
-                Toast.makeText(context, "Действие отменено пользователем",Toast.LENGTH_SHORT).show()
+                context?.toastShort("Действие отменено пользователем")
             }
         }
         val alert = alertBuilder.create()
@@ -266,7 +214,7 @@ class StartScreenFragment : BaseFragment() {
     private fun setDefectsInputListener() {
         setFragmentResultListener(DefectsFragment.REQUEST_CODE) { _, bundle ->
             bundle.getString(DefectsFragment.DEFECTS_RESULT)?.let {
-                viewModel.finishRoute(it)
+                vm.finishRoute(it)
                 showAndObserveUploadProgress()
             }
         }
@@ -291,8 +239,8 @@ class StartScreenFragment : BaseFragment() {
     }
 
     private fun observeUpload() {
-        viewModel.getUploadWorkerId().removeObservers(viewLifecycleOwner)
-        viewModel.getUploadWorkerId().observe(viewLifecycleOwner) { requestId ->
+        vm.getUploadWorkerId().removeObservers(viewLifecycleOwner)
+        vm.getUploadWorkerId().observe(viewLifecycleOwner) { requestId ->
             requestId?.let {
                 WorkManager.getInstance(AppClass.instance)
                     .getWorkInfoByIdLiveData(requestId)
@@ -339,8 +287,8 @@ class StartScreenFragment : BaseFragment() {
                     progressBar.progress = info.progress.getInt(WorkInfoKeys.Progress, 100)
                     progressDialog?.dismiss()
                     progressDialog = null
-                    Toast.makeText(context, "Данные выгружены успешно!", Toast.LENGTH_LONG).show()
-                }
+                    context?.toastLong("Данные выгружены успешно!")
+                                    }
                 else -> {
                     progressDialog?.dismiss()
                     progressDialog = null
@@ -349,7 +297,6 @@ class StartScreenFragment : BaseFragment() {
                     }
                 }
             }
-
         }
     }
 
@@ -373,7 +320,7 @@ class StartScreenFragment : BaseFragment() {
                 showHideButtonClose()
             }
             setNegativeButton("Нет") { _,_ ->
-                viewModel.checkForIncompleteWork()
+                vm.checkForIncompleteWork()
             }
         }
         val alert = alertBuilder.create()
@@ -381,17 +328,94 @@ class StartScreenFragment : BaseFragment() {
     }
 
     private fun cancelUploadWork() {
-        viewModel.cancelUploadWorker()
+        vm.cancelUploadWorker()
     }
 
     companion object {
         @JvmStatic
-        fun newInstance() =
-            StartScreenFragment().apply {
-                arguments = Bundle().apply {
+        fun newInstance() = StartScreenFragment()
+    }
+}
 
-                }
-            }
+class StartScreenViewModel : ViewModel() {
+
+    private val repository = RootRepository
+    private val currentTask = repository.observeTask().asLiveData()
+
+    private val uploadWorkerId: MutableLiveData<UUID?> = MutableLiveData()
+
+    val version get() = AppClass.appVersion
+
+    private val uploadingIsNotFinished = MutableLiveData(false)
+
+    private val _isLoading = MutableStateFlow(true)
+    val isLoading = _isLoading.asStateFlow()
+
+    init {
+        checkForIncompleteWork()
     }
 
+    fun getUploadingIsNotFinished() = uploadingIsNotFinished
+
+    fun getUploadWorkerId() = uploadWorkerId
+
+    fun syncTaskData(): MutableLiveData<LoadResult<Int>>{
+        val result: MutableLiveData<LoadResult<Int>> =
+            MutableLiveData(LoadResult.Loading())
+        viewModelScope.launch {
+            repository.syncData(repository.getTaskValue()) { loadResult ->
+                result.postValue(loadResult)
+            }
+        }
+        return result
+    }
+
+    fun finishRoute(defectsInfo: String) = viewModelScope.launch {
+        repository.updateTask(
+            currentTask.value!!.task.copy(defects = defectsInfo)
+        )
+        startUploadWorker()
+    }
+
+    fun startUploadWorker(){
+        // cancel all previous work for uploading files
+        WorkManager.getInstance(AppClass.instance).cancelAllWorkByTag(UploadFilesWorker.workerTag)
+        val request = UploadResultWorker.requestOneTimeWorkExpedited()
+        uploadWorkerId.value = request.id
+        WorkManager.getInstance(AppClass.instance)
+            .enqueueUniqueWork(
+                UploadResultWorker.workerTag,
+                ExistingWorkPolicy.KEEP,
+                request)
+    }
+
+    fun cancelUploadWorker() {
+        WorkManager.getInstance(AppClass.instance).cancelAllWorkByTag(UploadResultWorker.workerTag)
+        uploadWorkerId.value = null
+        checkForIncompleteWork()
+    }
+
+    //Check if there is any incomplete work
+    fun checkForIncompleteWork()  {
+        viewModelScope.launch {
+            val workInfo =
+                WorkManager.getInstance(AppClass.instance)
+                    .getWorkInfosByTag(UploadResultWorker.workerTag)
+                    .get()
+
+            workInfo?.let {
+                uploadingIsNotFinished.postValue(
+                    workInfo.any {
+                        !it.state.isFinished
+                    }
+                )
+                uploadWorkerId.value = workInfo.lastOrNull { !it.state.isFinished }?.id
+            }
+            _isLoading.value = false
+        }
+    }
+
+    fun getTaskParams(): LiveData<TaskWithData> {
+        return currentTask
+    }
 }

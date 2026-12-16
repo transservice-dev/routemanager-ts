@@ -18,3 +18,13 @@ object AppConfig {
         FailureReasons.OTHER.reasonTitle
     )
 }
+
+object Config {
+    const val isDebug = true
+    const val url = "https://mobile.eko-ekb.ru/apk/"
+
+    object update  {
+        val verId: String get() = "${url}ver.id"
+    }
+
+}
